@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <title>Unity WebGL Player | BudFootBall</title>
+    <link rel="shortcut icon" href="TemplateData/favicon.ico">
+    <link rel="stylesheet" href="TemplateData/style.css">
+
+    <!-- Socket.IO must load before Unity -->
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+
+    <script>
+      // ==============================
+      // INLINE UNITY SOCKET BRIDGE
+      // ==============================
+
+      window.UnitySocketBridge = (function () {
+
+        let socket = null;
+        let isConnected = false;
+        const pendingMessages = [];
+
+        function log(msg) {
+          console.log("[UnitySocketBridge] " + msg);
+        }
+
+        function isUnityReady() {
+          return !!(window.unityInstance &&
+                    window.unityInstance.SendMessage &&
+                    typeof window.unityInstance.SendMessage === "function");
+        }
+
+        function waitForUnityThenFlush() {
+          const check = setInterval(() => {
+            if (isUnityReady()) {
+              clearInterval(check);
+              log("✅ CONFIRMED: Unity is truly ready — flushing queue");
+
+              while (pendingMessages.length > 0) {
+                const item = pendingMessages.shift();
+                window.unityInstance.SendMessage(
+                  "GameSocketManager",
+                  item.method,
+                  item.payload
+                );
+              }
+            }
+          }, 300);
+        }
+
+        function connect(serverUrl, path) {
+
+          if (socket) {
+            log("Socket already created.");
+            return;
+          }
+
+          log("Connecting to: " + serverUrl + " | Path: " + path);
+
+          socket = io(serverUrl, {
+            path: path,
+            transports: ["polling", "websocket"],
+            upgrade: true
+          });
+
+          socket.on("connect", () => {
+            isConnected = true;
+            log("CONNECTED: " + socket.id);
+            sendToUnity("OnBrowserConnected", socket.id);
+          });
+
+          socket.on("disconnect", (reason) => {
+            isConnected = false;
+            log("DISCONNECTED: " + reason);
+            sendToUnity("OnBrowserDisconnected", reason);
+          });
+
+          socket.on("registered", (data) => {
+            log("SERVER REGISTERED UNITY");
+            sendToUnity(
+              "OnBrowserSocketEvent",
+              JSON.stringify({ event: "registered", data: data })
+            );
+          });
+
+          socket.on("startSession", (payload) => {
+            log("RECEIVED startSession FROM SERVER");
+
+            const envelope = JSON.stringify({
+              event: "startSession",
+              data: payload
+            });
+
+            sendToUnity("OnBrowserSocketEvent", envelope);
+          });
+
+          socket.on("kickResultReceived", (payload) => {
+            log("RECEIVED kickResultReceived");
+
+            const envelope = JSON.stringify({
+              event: "kickResultReceived",
+              data: payload
+            });
+
+            sendToUnity("OnBrowserSocketEvent", envelope);
+          });
+
+          socket.on("broadcast", (payload) => {
+            log("RECEIVED broadcast");
+
+            const envelope = JSON.stringify({
+              event: "broadcast",
+              data: payload
+            });
+
+            sendToUnity("OnBrowserSocketEvent", envelope);
+          });
+
+          socket.on("connect_error", (err) => {
+            log("CONNECT ERROR: " + err.message);
+            sendToUnity("OnBrowserError", err.message);
+          });
+
+          waitForUnityThenFlush();
+        }
+
+        function sendToUnity(method, payload) {
+
+          if (!isUnityReady()) {
+            log("⚠️ Unity not ready — QUEUING → " + method);
+            pendingMessages.push({ method, payload });
+            return;
+          }
+
+          window.unityInstance.SendMessage(
+            "GameSocketManager",
+            method,
+            payload
+          );
+        }
+
+        function emit(event, data) {
+          if (!socket || !isConnected) {
+            log("Emit failed — socket not connected.");
+            return;
+          }
+
+          socket.emit(event, data);
+          log("EMIT → " + event + " | " + JSON.stringify(data));
+        }
+
+        function disconnect() {
+          if (socket) {
+            socket.disconnect();
+            socket = null;
+            isConnected = false;
+            log("Socket manually disconnected.");
+          }
+        }
+
+        return { connect, emit, disconnect };
+      })();
+    </script>
+  </head>
+
+  <body>
+    <div id="unity-container" class="unity-desktop">
+      <canvas id="unity-canvas" width=960 height=600 tabindex="-1"></canvas>
+
+      <div id="unity-loading-bar">
+        <div id="unity-logo"></div>
+        <div id="unity-progress-bar-empty">
+          <div id="unity-progress-bar-full"></div>
+        </div>
+      </div>
+
+      <div id="unity-warning"></div>
+
+      <div id="unity-footer">
+        <div id="unity-webgl-logo"></div>
+        <div id="unity-fullscreen-button"></div>
+        <div id="unity-build-title">BudFootBall</div>
+      </div>
+    </div>
+
+    <script>
+      var container = document.querySelector("#unity-container");
+      var canvas = document.querySelector("#unity-canvas");
+      var loadingBar = document.querySelector("#unity-loading-bar");
+      var progressBarFull = document.querySelector("#unity-progress-bar-full");
+      var fullscreenButton = document.querySelector("#unity-fullscreen-button");
+      var warningBanner = document.querySelector("#unity-warning");
+
+      function unityShowBanner(msg, type) {
+        var div = document.createElement("div");
+        div.innerHTML = msg;
+        warningBanner.appendChild(div);
+      }
+
+      var buildUrl = "Build";
+      var loaderUrl =
+        buildUrl + "/Bud_Football_WithUserFlow_CrosFix.loader.js";
+
+      var config = {
+        dataUrl:
+          buildUrl +
+          "/Bud_Football_WithUserFlow_CrosFix.data.unityweb",
+        frameworkUrl:
+          buildUrl +
+          "/Bud_Football_WithUserFlow_CrosFix.framework.js.unityweb",
+        codeUrl:
+          buildUrl +
+          "/Bud_Football_WithUserFlow_CrosFix.wasm.unityweb",
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: "DefaultCompany",
+        productName: "BudFootBall",
+        productVersion: "0.1",
+        showBanner: unityShowBanner,
+      };
+
+      loadingBar.style.display = "block";
+
+      var script = document.createElement("script");
+      script.src = loaderUrl;
+
+      script.onload = () => {
+        createUnityInstance(canvas, config, (progress) => {
+          progressBarFull.style.width = 100 * progress + "%";
+        })
+          .then((unityInstance) => {
+            loadingBar.style.display = "none";
+            fullscreenButton.onclick = () =>
+              unityInstance.SetFullscreen(1);
+
+            // Expose Unity to browser
+            window.unityInstance = unityInstance;
+            console.log("✅ unityInstance exposed to window (READY FOR SOCKETS)");
+
+            // Connect to your Node Socket.IO server
+            UnitySocketBridge.connect(
+              "https://fpcas.centralindia.cloudapp.azure.com",
+              "/api/socket.io"
+            );
+          })
+          .catch((message) => {
+            alert(message);
+          });
+      };
+
+      document.body.appendChild(script);
+    </script>
+  </body>
+</html>
