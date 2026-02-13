@@ -7,161 +7,9 @@
     <link rel="shortcut icon" href="TemplateData/favicon.ico">
     <link rel="stylesheet" href="TemplateData/style.css">
 
-    <!-- Socket.IO must load before Unity -->
+    <!-- IMPORTANT: load socket BEFORE Unity -->
     <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-
-    <script>
-      // ==============================
-      // INLINE UNITY SOCKET BRIDGE
-      // ==============================
-
-      window.UnitySocketBridge = (function () {
-
-        let socket = null;
-        let isConnected = false;
-        const pendingMessages = [];
-
-        function log(msg) {
-          console.log("[UnitySocketBridge] " + msg);
-        }
-
-        function isUnityReady() {
-          return !!(window.unityInstance &&
-                    window.unityInstance.SendMessage &&
-                    typeof window.unityInstance.SendMessage === "function");
-        }
-
-        function waitForUnityThenFlush() {
-          const check = setInterval(() => {
-            if (isUnityReady()) {
-              clearInterval(check);
-              log("✅ CONFIRMED: Unity is truly ready — flushing queue");
-
-              while (pendingMessages.length > 0) {
-                const item = pendingMessages.shift();
-                window.unityInstance.SendMessage(
-                  "GameSocketManager",
-                  item.method,
-                  item.payload
-                );
-              }
-            }
-          }, 300);
-        }
-
-        function connect(serverUrl, path) {
-
-          if (socket) {
-            log("Socket already created.");
-            return;
-          }
-
-          log("Connecting to: " + serverUrl + " | Path: " + path);
-
-          socket = io(serverUrl, {
-            path: path,
-            transports: ["polling", "websocket"],
-            upgrade: true
-          });
-
-          socket.on("connect", () => {
-            isConnected = true;
-            log("CONNECTED: " + socket.id);
-            sendToUnity("OnBrowserConnected", socket.id);
-          });
-
-          socket.on("disconnect", (reason) => {
-            isConnected = false;
-            log("DISCONNECTED: " + reason);
-            sendToUnity("OnBrowserDisconnected", reason);
-          });
-
-          socket.on("registered", (data) => {
-            log("SERVER REGISTERED UNITY");
-            sendToUnity(
-              "OnBrowserSocketEvent",
-              JSON.stringify({ event: "registered", data: data })
-            );
-          });
-
-          socket.on("startSession", (payload) => {
-            log("RECEIVED startSession FROM SERVER");
-
-            const envelope = JSON.stringify({
-              event: "startSession",
-              data: payload
-            });
-
-            sendToUnity("OnBrowserSocketEvent", envelope);
-          });
-
-          socket.on("kickResultReceived", (payload) => {
-            log("RECEIVED kickResultReceived");
-
-            const envelope = JSON.stringify({
-              event: "kickResultReceived",
-              data: payload
-            });
-
-            sendToUnity("OnBrowserSocketEvent", envelope);
-          });
-
-          socket.on("broadcast", (payload) => {
-            log("RECEIVED broadcast");
-
-            const envelope = JSON.stringify({
-              event: "broadcast",
-              data: payload
-            });
-
-            sendToUnity("OnBrowserSocketEvent", envelope);
-          });
-
-          socket.on("connect_error", (err) => {
-            log("CONNECT ERROR: " + err.message);
-            sendToUnity("OnBrowserError", err.message);
-          });
-
-          waitForUnityThenFlush();
-        }
-
-        function sendToUnity(method, payload) {
-
-          if (!isUnityReady()) {
-            log("⚠️ Unity not ready — QUEUING → " + method);
-            pendingMessages.push({ method, payload });
-            return;
-          }
-
-          window.unityInstance.SendMessage(
-            "GameSocketManager",
-            method,
-            payload
-          );
-        }
-
-        function emit(event, data) {
-          if (!socket || !isConnected) {
-            log("Emit failed — socket not connected.");
-            return;
-          }
-
-          socket.emit(event, data);
-          log("EMIT → " + event + " | " + JSON.stringify(data));
-        }
-
-        function disconnect() {
-          if (socket) {
-            socket.disconnect();
-            socket = null;
-            isConnected = false;
-            log("Socket manually disconnected.");
-          }
-        }
-
-        return { connect, emit, disconnect };
-      })();
-    </script>
+    <script src="socket-bridge.js"></script>
   </head>
 
   <body>
@@ -191,11 +39,47 @@
       var progressBarFull = document.querySelector("#unity-progress-bar-full");
       var fullscreenButton = document.querySelector("#unity-fullscreen-button");
       var warningBanner = document.querySelector("#unity-warning");
+      var unityInstance = null;
 
       function unityShowBanner(msg, type) {
+        function updateBannerVisibility() {
+          warningBanner.style.display =
+            warningBanner.children.length ? "block" : "none";
+        }
         var div = document.createElement("div");
         div.innerHTML = msg;
         warningBanner.appendChild(div);
+        if (type == "error") div.style = "background: red; padding: 10px;";
+        else {
+          if (type == "warning")
+            div.style = "background: yellow; padding: 10px;";
+          setTimeout(function () {
+            warningBanner.removeChild(div);
+            updateBannerVisibility();
+          }, 5000);
+        }
+        updateBannerVisibility();
+      }
+
+      function onSendButtonClick() {
+        sendFootballDataToUnity(474.74, 359.8, 119.56);
+      }
+
+      function sendFootballDataToUnity(x, y, speed) {
+        if (unityInstance !== null) {
+          unityInstance.SendMessage(
+            "GameManager",
+            "ReceiveFootballData",
+            `${x},${y},${speed}`
+          );
+          console.log("Sent to Unity:", x, y, speed);
+        } else {
+          console.warn("Unity not ready yet. Data not sent.");
+          unityShowBanner(
+            "Unity not ready yet. Try again in a few seconds.",
+            "warning"
+          );
+        }
       }
 
       var buildUrl = "Build";
@@ -219,6 +103,19 @@
         showBanner: unityShowBanner,
       };
 
+      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+        var meta = document.createElement("meta");
+        meta.name = "viewport";
+        meta.content =
+          "width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes";
+        document.getElementsByTagName("head")[0].appendChild(meta);
+        container.className = "unity-mobile";
+        canvas.className = "unity-mobile";
+      } else {
+        canvas.style.width = "960px";
+        canvas.style.height = "600px";
+      }
+
       loadingBar.style.display = "block";
 
       var script = document.createElement("script");
@@ -228,25 +125,46 @@
         createUnityInstance(canvas, config, (progress) => {
           progressBarFull.style.width = 100 * progress + "%";
         })
-          .then((unityInstance) => {
+          .then((instance) => {
+            unityInstance = instance;
+            window.unityInstance = instance;
             loadingBar.style.display = "none";
-            fullscreenButton.onclick = () =>
+            fullscreenButton.onclick = () =>{
               unityInstance.SetFullscreen(1);
+            }
+              startUnityDataPolling();
 
-            // Expose Unity to browser
-            window.unityInstance = unityInstance;
-            console.log("✅ unityInstance exposed to window (READY FOR SOCKETS)");
 
-            // Connect to your Node Socket.IO server
-            UnitySocketBridge.connect(
-              "https://fpcas.centralindia.cloudapp.azure.com",
-              "/api/socket.io"
+            // 🔥 CRITICAL FIX — expose Unity to the bridge
+            console.log(
+              "✅ unityInstance exposed to window (READY FOR SOCKETS)"
             );
-          })
+
+          }
+        )
           .catch((message) => {
             alert(message);
           });
       };
+
+      function startUnityDataPolling() {
+        console.log("🔄 Starting Unity data polling...");
+
+        function pollForData() {
+          fetch("/api/unity_trigger")
+            .then((response) => response.json())
+            .then((data) => {
+              if (data.trigger && data.x !== null && data.y !== null) {
+                console.log("🎯 New ball data received:", data);
+                sendFootballDataToUnity(data.x, data.y, data.speed);
+              }
+            })
+            .catch((error) => console.debug("Polling error:", error));
+        }
+
+        // Poll every 100ms for responsive ball tracking
+        setInterval(pollForData, 100);
+      }
 
       document.body.appendChild(script);
     </script>
